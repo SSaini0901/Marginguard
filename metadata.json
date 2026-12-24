@@ -1,0 +1,6 @@
+{
+  "name": "MarginGuard AI — Razorpay Agent Studio Extension",
+  "description": "Merchant-facing COD and false-decline decision queue with live margin guardrails, kill-switch rollback, deterministic fallback scoring, and an immutable audit log.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
