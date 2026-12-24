@@ -22,6 +22,16 @@ const ALLOWED_ACTIONS = [
 
 type RecommendedAction = (typeof ALLOWED_ACTIONS)[number];
 
+interface ActiveParameterPayload {
+  key: string;
+  label: string;
+  description?: string;
+  basePct: number;
+  effectivePct: number;
+  deltaPct?: number;
+  reason?: string;
+}
+
 interface PolicyContextPayload {
   presetLabel: string;
   weights: {
@@ -29,7 +39,13 @@ interface PolicyContextPayload {
     buyerHistory: number;
     skuReturnRisk: number;
     orderValue: number;
+    orderAmount: number;
+    recency: number;
+    miscellaneous: number;
   };
+  autoAdaptPerOrder?: boolean;
+  activeParameters?: ActiveParameterPayload[];
+  weightageNotes?: string[];
   rejectionThreshold: number;
   requireClarificationBeforeCancel: boolean;
 }
@@ -51,6 +67,9 @@ interface ScoreOrderPayload {
   addressCompleteness: "Complete" | "Partial" | "Missing Landmark";
   deviceMismatch: boolean;
   checkoutHourIst: number;
+  daysSinceLastOrder?: number;
+  recentOrderVelocity24h?: number;
+  miscSignalsNote?: string;
   estimatedRtoFreightInr: number;
   suppressionCapPct: number;
   currentSuppressionPct: number;
@@ -105,7 +124,10 @@ function isValidPayload(body: unknown): body is ScoreOrderPayload {
     typeof weights?.addressIntegrity === "number" &&
     typeof weights?.buyerHistory === "number" &&
     typeof weights?.skuReturnRisk === "number" &&
-    typeof weights?.orderValue === "number"
+    typeof weights?.orderValue === "number" &&
+    typeof weights?.orderAmount === "number" &&
+    typeof weights?.recency === "number" &&
+    typeof weights?.miscellaneous === "number"
   );
 }
 
@@ -147,7 +169,7 @@ app.post("/api/score-order", async (req: Request, res: Response) => {
     const prompt = [
       `Evaluate this Indian D2C Cash-on-Delivery (COD) order using full holistic judgment.`,
       `Choose the single best recommendedAction from: "Approve COD", "₹75 UPI Nudge", "Hold for Address Confirm", "Disable COD".`,
-      `Consider all signals together alongside the merchant's current GMV suppression usage and active policy preferences (do not apply rigid hard-coded cutoffs — weigh margin, conversion, RTO risk, and customer trust together).`,
+      `Consider ONLY the active enabled parameters listed in policy.activeParameters (they sum to 100% and have already been dynamically adapted for this specific order's item, area, amount, margin/value, sales mode, recency, and session context when autoAdaptPerOrder is true).`,
       `Return concise, merchant-friendly JSON including:`,
       `- recommendedAction: best action from the allowed enum`,
       `- confidencePct: 0–100 integer`,
@@ -160,11 +182,17 @@ app.post("/api/score-order", async (req: Request, res: Response) => {
       `- riskTradeOffs: array of 2–3 concise bullet points weighing freight saved vs conversion risk vs customer experience`,
       `- whyNotAutoRejected: if the order is borderline, rescued from a static pincode flag, held for clarification, or softened due to the GMV suppression cap, explain clearly why it was not auto-rejected; otherwise return empty string ""`,
       ``,
-      `Merchant Policy & Guardrail Context: ${JSON.stringify({
+      `Merchant Policy & Case-Adapted Guardrail Context: ${JSON.stringify({
         suppressionCapPct: order.suppressionCapPct,
         currentSuppressionPct: Number(order.currentSuppressionPct.toFixed(1)),
         policyPreset: order.policy.presetLabel,
-        policyWeights: order.policy.weights,
+        autoAdaptPerOrder: order.policy.autoAdaptPerOrder ?? true,
+        activeParameters: Array.isArray(order.policy.activeParameters)
+          ? order.policy.activeParameters.slice(0, 16)
+          : order.policy.weights,
+        weightageNotes: Array.isArray(order.policy.weightageNotes)
+          ? order.policy.weightageNotes.slice(0, 6)
+          : [],
         rejectionThreshold: order.policy.rejectionThreshold,
         requireClarificationBeforeCancel: order.policy.requireClarificationBeforeCancel,
       })}`,
@@ -174,7 +202,8 @@ app.post("/api/score-order", async (req: Request, res: Response) => {
         city: order.city,
         state: order.state,
         pincode: order.pincode,
-        valueInr: order.valueInr,
+        orderAmountInr: order.valueInr,
+        estimatedGrossMarginInr: Math.round(order.valueInr * 0.28),
         buyerType: order.buyerType,
         pastOrders: order.pastOrders,
         pastRtoCount: order.pastRtoCount,
@@ -186,6 +215,9 @@ app.post("/api/score-order", async (req: Request, res: Response) => {
         addressCompleteness: order.addressCompleteness,
         deviceMismatch: order.deviceMismatch,
         checkoutHourIst: order.checkoutHourIst,
+        daysSinceLastOrder: order.daysSinceLastOrder ?? null,
+        recentOrderVelocity24h: order.recentOrderVelocity24h ?? 1,
+        miscSignalsNote: order.miscSignalsNote ?? null,
         estimatedRtoFreightInr: order.estimatedRtoFreightInr,
       })}`,
     ].join("\n");

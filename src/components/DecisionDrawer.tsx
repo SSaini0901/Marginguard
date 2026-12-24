@@ -20,7 +20,11 @@ import {
   RejectionReasonCode,
 } from "../types";
 import { formatInr } from "../lib/kpis";
-import { REJECTION_REASON_CODES, getPresetLabel, normalizeWeights } from "../lib/policy";
+import {
+  REJECTION_REASON_CODES,
+  computeCaseWeights,
+  getPresetLabel,
+} from "../lib/policy";
 
 type DrawerActionOption =
   | "Approve COD"
@@ -144,7 +148,11 @@ export const DecisionDrawer: React.FC<DecisionDrawerProps> = ({
     order.status === "AI Retry" || order.status === "Needs Review";
   const needsRetry = order.status === "AI Retry" && !order.isEvaluating;
   const anyEvaluating = Boolean(evaluatingOrderId);
-  const normalizedWeights = normalizeWeights(policy.weights);
+  const caseWeightResult = computeCaseWeights(order, policy);
+  const weightNotes =
+    order.weightageNotes && order.weightageNotes.length > 0 && policy.autoAdaptPerOrder !== false
+      ? order.weightageNotes
+      : caseWeightResult.notes;
   const isNudgeSelected = actionOption === "Apply UPI Nudge";
   const isRejectSelected = actionOption === "Reject / Cancel";
 
@@ -497,18 +505,29 @@ export const DecisionDrawer: React.FC<DecisionDrawerProps> = ({
             </div>
           </div>
 
-          {/* Stage 2: Dynamic Policy Context & AI Evaluation */}
+          {/* Stage 2: Case-Specific Dynamic Weightage & AI Evaluation */}
           <div className="space-y-2.5 pt-2 border-t border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-[#0B1F44]">
-                2. Policy Context Passed to AI Evaluator
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-semibold text-[#0B1F44]">
+                  2. Case-Specific Weightage Passed to AI
+                </h3>
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold border rounded ${
+                    caseWeightResult.autoAdapted
+                      ? "text-indigo-800 bg-indigo-50 border-indigo-200"
+                      : "text-slate-600 bg-slate-100 border-slate-200"
+                  }`}
+                >
+                  {caseWeightResult.autoAdapted ? "Auto-Adapted" : "Fixed Base"}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={onOpenPolicyDrawer}
                 className="text-[11px] font-medium text-[#2B50EC] hover:underline cursor-pointer"
               >
-                Adjust Policy ({getPresetLabel(policy.presetId)})
+                Edit Parameters ({getPresetLabel(policy.presetId)})
               </button>
             </div>
 
@@ -559,24 +578,62 @@ export const DecisionDrawer: React.FC<DecisionDrawerProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 pt-1 text-[11px] text-slate-600 tabular-nums">
-                <div className="flex justify-between">
-                  <span>Address Integrity</span>
-                  <span className="font-mono font-semibold text-slate-800">{normalizedWeights.addressIntegrity}%</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Buyer History</span>
-                  <span className="font-mono font-semibold text-slate-800">{normalizedWeights.buyerHistory}%</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>SKU Return Risk</span>
-                  <span className="font-mono font-semibold text-slate-800">{normalizedWeights.skuReturnRisk}%</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Order Value</span>
-                  <span className="font-mono font-semibold text-slate-800">{normalizedWeights.orderValue}%</span>
-                </div>
+              {/* Per-order adapted parameter breakdown */}
+              <div className="space-y-2 pt-1">
+                {caseWeightResult.adjustments.map((adj) => {
+                  const deltaLabel =
+                    adj.deltaPct > 0
+                      ? `+${adj.deltaPct}%`
+                      : adj.deltaPct < 0
+                      ? `${adj.deltaPct}%`
+                      : "0%";
+                  const deltaColor =
+                    adj.deltaPct > 0
+                      ? "text-indigo-700"
+                      : adj.deltaPct < 0
+                      ? "text-slate-400"
+                      : "text-slate-400";
+                  return (
+                    <div key={adj.key} className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[11px] tabular-nums">
+                        <span className="text-slate-700 font-medium truncate pr-2">
+                          {adj.label}
+                        </span>
+                        <span className="font-mono whitespace-nowrap shrink-0">
+                          <strong className="text-[#0B1F44]">{adj.effectivePct}%</strong>
+                          {caseWeightResult.autoAdapted && (
+                            <span className={`ml-1.5 text-[10px] ${deltaColor}`}>
+                              (base {adj.basePct}% · {deltaLabel})
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            adj.deltaPct > 0 ? "bg-[#2B50EC]" : "bg-slate-400"
+                          }`}
+                          style={{ width: `${Math.min(100, adj.effectivePct * 2)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
+
+              {weightNotes.length > 0 && (
+                <div className="pt-2 border-t border-slate-100 space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-600">
+                    Why Weights Shifted for This Order
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-600 leading-snug">
+                    {weightNotes.slice(0, 5).map((note, idx) => (
+                      <li key={idx}>{note}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
                 Clarification before cancel: <strong className="text-slate-700">{policy.requireClarificationBeforeCancel ? "ON" : "OFF"}</strong> · GMV Cap usage: <strong className="font-mono text-slate-700">{suppressionPct.toFixed(1)}% / {suppressionCapPct.toFixed(1)}%</strong>
               </p>

@@ -18,6 +18,8 @@ import {
   DEFAULT_POLICY_CONFIG,
   REJECTION_REASON_CODES,
   getPresetLabel,
+  hydratePolicyConfig,
+  normalizeParameterMap,
 } from "./lib/policy";
 import {
   advanceTelemetryWindow,
@@ -80,8 +82,8 @@ function loadInitialState(): PersistedState {
           suppressionCapPct:
             typeof parsed.suppressionCapPct === "number" ? parsed.suppressionCapPct : 5,
           policyConfig:
-            parsed.policyConfig && parsed.policyConfig.weights
-              ? parsed.policyConfig
+            parsed.policyConfig
+              ? hydratePolicyConfig(parsed.policyConfig)
               : DEFAULT_POLICY_CONFIG,
           nextOrderSeq:
             typeof parsed.nextOrderSeq === "number" ? parsed.nextOrderSeq : 4091,
@@ -127,6 +129,9 @@ function toTemplateInput(order: CodOrder) {
     addressCompleteness: order.addressCompleteness,
     deviceMismatch: order.deviceMismatch,
     checkoutHourIst: order.checkoutHourIst,
+    daysSinceLastOrder: order.daysSinceLastOrder,
+    recentOrderVelocity24h: order.recentOrderVelocity24h ?? 1,
+    miscSignalsNote: order.miscSignalsNote,
     estimatedRtoFreightInr: order.estimatedRtoFreightInr,
     scenarioLabel: order.signalSummary,
   };
@@ -717,19 +722,29 @@ export default function App() {
     const prevLabel = getPresetLabel(policyConfig.presetId);
     const nextLabel = getPresetLabel(nextPolicy.presetId);
 
-    setPolicyConfig(nextPolicy);
+    const hydratedNext = hydratePolicyConfig(nextPolicy);
+    const params = hydratedNext.parameters || [];
+    const enabledParams = params.filter((p) => p.enabled);
+    const normMap = normalizeParameterMap(params);
+    const customCount = enabledParams.filter((p) => p.isCustom).length;
+
+    setPolicyConfig(hydratedNext);
     setPolicyDrawerOpen(false);
 
+    const summaryStr = enabledParams
+      .map((p) => `${p.label}:${normMap[p.id] ?? 0}%`)
+      .join(", ");
+
     appendAudit({
-      target: "Policy & Criteria",
+      target: "Policy & Parameters",
       targetType: "Policy",
       actor: "Merchant Ops",
       previousState: `${prevLabel} (T:${policyConfig.rejectionThreshold})`,
-      newState: `${nextLabel} (T:${nextPolicy.rejectionThreshold}, Clarify:${nextPolicy.requireClarificationBeforeCancel ? "ON" : "OFF"})`,
-      reason: `Saved weights (Addr:${nextPolicy.weights.addressIntegrity}, Buyer:${nextPolicy.weights.buyerHistory}, SKU:${nextPolicy.weights.skuReturnRisk}, Value:${nextPolicy.weights.orderValue}) for upcoming on-demand AI checks.`,
+      newState: `${nextLabel} (${enabledParams.length} active${customCount > 0 ? `, ${customCount} custom` : ""} · ${hydratedNext.autoAdaptPerOrder !== false ? "Auto-Adapt ON" : "Fixed"})`,
+      reason: `Saved flexible base weights — ${summaryStr}.`,
     });
 
-    showToast(`Policy "${nextLabel}" saved for next on-demand AI check.`);
+    showToast(`Policy "${nextLabel}" saved (${enabledParams.length} active parameters).`);
   };
 
   const handleResetOrders = () => {
@@ -798,6 +813,7 @@ export default function App() {
           evaluatingOrderId={evaluatingOrderId}
           killSwitchActive={killSwitchActive}
           rejectionThreshold={policyConfig.rejectionThreshold}
+          policy={policyConfig}
         />
 
         <BottomPanels

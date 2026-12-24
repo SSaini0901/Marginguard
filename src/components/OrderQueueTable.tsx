@@ -1,7 +1,8 @@
 import React from "react";
 import { ChevronRight, Lock, RefreshCw, Search, X } from "lucide-react";
-import { CodOrder, OrderStatus, RecommendedAction } from "../types";
+import { CodOrder, OrderStatus, PolicyConfig, RecommendedAction } from "../types";
 import { formatInr } from "../lib/kpis";
+import { computeCaseWeights } from "../lib/policy";
 
 export type QueueFilter = "All" | OrderStatus;
 
@@ -19,6 +20,7 @@ interface OrderQueueTableProps {
   evaluatingOrderId: string | null;
   killSwitchActive: boolean;
   rejectionThreshold: number;
+  policy: PolicyConfig;
 }
 
 function getActionStyle(action: RecommendedAction): string {
@@ -78,6 +80,7 @@ export const OrderQueueTable: React.FC<OrderQueueTableProps> = ({
   evaluatingOrderId,
   killSwitchActive,
   rejectionThreshold,
+  policy,
 }) => {
   return (
     <section
@@ -255,6 +258,14 @@ export const OrderQueueTable: React.FC<OrderQueueTableProps> = ({
                                 >
                                   AI Risk {order.riskScore}/{rejectionThreshold}
                                 </span>
+                                {(() => {
+                                  const top = computeCaseWeights(order, policy).topFactor;
+                                  return top ? (
+                                    <span className="text-slate-500">
+                                      {" "}· Top: {top.label} {top.pct}%
+                                    </span>
+                                  ) : null;
+                                })()}
                                 {order.whyNotAutoRejected && order.status !== "Rejected / Cancelled" && (
                                   <span className="text-amber-700"> · Why not rejected</span>
                                 )}

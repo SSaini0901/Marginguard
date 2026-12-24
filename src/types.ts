@@ -36,13 +36,36 @@ export interface PolicyWeights {
   buyerHistory: number;
   skuReturnRisk: number;
   orderValue: number;
+  orderAmount: number;
+  recency: number;
+  miscellaneous: number;
+}
+
+export interface CustomParameter {
+  id: string;
+  label: string;
+  description: string;
+  baseWeight: number;
+  enabled: boolean;
+  isCustom?: boolean;
 }
 
 export interface PolicyConfig {
   presetId: PolicyPresetId;
   weights: PolicyWeights;
+  parameters?: CustomParameter[];
+  autoAdaptPerOrder?: boolean;
   rejectionThreshold: number; // 40–95 guidance passed to AI Evaluator
   requireClarificationBeforeCancel: boolean;
+}
+
+export interface CaseWeightAdjustment {
+  key: string;
+  label: string;
+  basePct: number;
+  effectivePct: number;
+  deltaPct: number;
+  reason?: string;
 }
 
 export type RejectionReasonCode =
@@ -101,12 +124,17 @@ export interface CodOrder {
   addressCompleteness: "Complete" | "Partial" | "Missing Landmark";
   deviceMismatch: boolean;
   checkoutHourIst: number;
+  daysSinceLastOrder?: number;
+  recentOrderVelocity24h?: number;
+  miscSignalsNote?: string;
   estimatedRtoFreightInr: number; // Strictly ₹180–₹240
   baselineRtoPct: number;
   projectedRtoPct: number;
   riskScore?: number; // Returned by AI Evaluator (0–100)
   riskTradeOffs?: string[];
   whyNotAutoRejected?: string;
+  effectiveWeights?: Record<string, number>;
+  weightageNotes?: string[];
   signalSummary: string;
   signals: SignalFactor[];
   recommendedAction?: RecommendedAction;
@@ -187,6 +215,9 @@ export interface IncomingOrderTemplate {
   addressCompleteness: "Complete" | "Partial" | "Missing Landmark";
   deviceMismatch: boolean;
   checkoutHourIst: number;
+  daysSinceLastOrder?: number;
+  recentOrderVelocity24h?: number;
+  miscSignalsNote?: string;
   estimatedRtoFreightInr: number;
   scenarioLabel: string;
 }
@@ -204,6 +235,8 @@ export interface AiEvaluationSuccess {
   rationale: string;
   riskTradeOffs: string[];
   whyNotAutoRejected?: string;
+  effectiveWeights?: Record<string, number>;
+  weightageNotes?: string[];
 }
 
 export interface AiEvaluationFailure {

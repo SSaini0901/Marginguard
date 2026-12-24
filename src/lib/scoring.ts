@@ -7,7 +7,11 @@ import {
   RecommendedAction,
   SignalFactor,
 } from "../types";
-import { getPresetLabel, normalizeWeights } from "./policy";
+import {
+  computeCaseWeights,
+  getPresetLabel,
+  normalizeWeights,
+} from "./policy";
 
 export function buildSignals(input: IncomingOrderTemplate): SignalFactor[] {
   const addressImpact: SignalFactor["impact"] =
@@ -57,12 +61,56 @@ export function buildSignals(input: IncomingOrderTemplate): SignalFactor[] {
       note: "Industry category return benchmarks (electronics/apparel > consumables/repeat essentials).",
     },
     {
-      id: "rto-freight",
-      label: "Two-Way RTO Freight",
-      value: `₹${input.estimatedRtoFreightInr} / return`,
-      impact: "Neutral",
+      id: "order-amount",
+      label: "Order Amount (Cash Ticket)",
+      value: `₹${input.valueInr.toLocaleString("en-IN")} COD`,
+      impact: input.valueInr >= 3500 || input.valueInr < 500 ? "Risk" : "Neutral",
+      sourceType: "Public Signal",
+      note:
+        input.valueInr >= 3500
+          ? "High cash-at-doorstep collection ticket increases refusal propensity."
+          : input.valueInr < 500
+          ? "Low ticket suffers high reverse-freight drag relative to revenue."
+          : "Mid-band COD ticket within typical D2C cash-collection comfort range.",
+    },
+    {
+      id: "order-value-econ",
+      label: "Order Value (Margin / Freight)",
+      value: `₹${input.estimatedRtoFreightInr} freight vs ${Math.round(input.valueInr * 0.28)} est. margin`,
+      impact:
+        input.estimatedRtoFreightInr / Math.max(1, input.valueInr * 0.28) >= 0.65
+          ? "Risk"
+          : input.estimatedRtoFreightInr / Math.max(1, input.valueInr * 0.28) <= 0.35
+          ? "Positive"
+          : "Neutral",
       sourceType: "Synthetic Assumption",
-      note: "Synthetic forward + reverse courier freight cost assumption within ₹180–₹240 band.",
+      note: "Synthetic 28% gross margin assumption compared against ₹180–₹240 two-way RTO freight.",
+    },
+    {
+      id: "recency-velocity",
+      label: "Recency & Order Velocity",
+      value:
+        typeof input.daysSinceLastOrder === "number"
+          ? `${input.daysSinceLastOrder}d ago · ${input.recentOrderVelocity24h ?? 1}/24h · ${String(input.checkoutHourIst).padStart(2, "0")}:00 IST`
+          : `New · ${input.recentOrderVelocity24h ?? 1}/24h · ${String(input.checkoutHourIst).padStart(2, "0")}:00 IST`,
+      impact:
+        input.checkoutHourIst < 5 ||
+        input.checkoutHourIst >= 23 ||
+        (input.recentOrderVelocity24h ?? 1) >= 3
+          ? "Risk"
+          : typeof input.daysSinceLastOrder === "number" && input.daysSinceLastOrder <= 45
+          ? "Positive"
+          : "Neutral",
+      sourceType: "Synthetic Assumption",
+      note: "Temporal checkout signal combining buyer recency, 24h velocity, and IST checkout hour.",
+    },
+    {
+      id: "miscellaneous-session",
+      label: "Miscellaneous Signals",
+      value: input.miscSignalsNote || (input.deviceMismatch ? "IP mismatch · Session anomaly" : "Matched IP · Verified phone"),
+      impact: input.deviceMismatch ? "Risk" : "Positive",
+      sourceType: "Synthetic Assumption",
+      note: "Auxiliary behavioral checks (IP/device region match, phone verification, promo/note hygiene).",
     },
   ];
 
@@ -77,17 +125,6 @@ export function buildSignals(input: IncomingOrderTemplate): SignalFactor[] {
     });
   }
 
-  if (input.deviceMismatch) {
-    signals.push({
-      id: "device-mismatch",
-      label: "Device / IP Velocity",
-      value: "Cross-state mismatch",
-      impact: "Risk",
-      sourceType: "Synthetic Assumption",
-      note: "Synthetic session signal indicating checkout IP region differs from shipping pincode.",
-    });
-  }
-
   return signals;
 }
 
@@ -97,7 +134,21 @@ export async function evaluateOrderWithAI(
   suppressionCapPct: number,
   currentSuppressionPct: number
 ): Promise<AiEvaluationResult> {
+  const caseWeightResult = computeCaseWeights(orderLike, policy);
   const normalizedWeights = normalizeWeights(policy.weights);
+  const activeParameters = caseWeightResult.adjustments.map((adj) => {
+    const paramMeta = policy.parameters?.find((p) => p.id === adj.key);
+    return {
+      key: adj.key,
+      label: adj.label,
+      description: paramMeta?.description || adj.label,
+      basePct: adj.basePct,
+      effectivePct: adj.effectivePct,
+      deltaPct: adj.deltaPct,
+      reason: adj.reason,
+    };
+  });
+
   const controller = new AbortController();
   const clientTimeout = setTimeout(() => controller.abort(), 27000);
 
@@ -123,12 +174,20 @@ export async function evaluateOrderWithAI(
         addressCompleteness: orderLike.addressCompleteness,
         deviceMismatch: orderLike.deviceMismatch,
         checkoutHourIst: orderLike.checkoutHourIst,
+        daysSinceLastOrder: orderLike.daysSinceLastOrder,
+        recentOrderVelocity24h: orderLike.recentOrderVelocity24h ?? 1,
+        miscSignalsNote:
+          orderLike.miscSignalsNote ||
+          (orderLike.deviceMismatch ? "IP mismatch · Session anomaly" : "Matched IP · Verified phone"),
         estimatedRtoFreightInr: orderLike.estimatedRtoFreightInr,
         suppressionCapPct,
         currentSuppressionPct,
         policy: {
           presetLabel: getPresetLabel(policy.presetId),
           weights: normalizedWeights,
+          autoAdaptPerOrder: caseWeightResult.autoAdapted,
+          activeParameters,
+          weightageNotes: caseWeightResult.notes,
           rejectionThreshold: policy.rejectionThreshold,
           requireClarificationBeforeCancel: policy.requireClarificationBeforeCancel,
         },
@@ -152,6 +211,7 @@ export async function evaluateOrderWithAI(
         rationale: string;
         riskTradeOffs: string[];
         whyNotAutoRejected?: string;
+        weightageNotes?: string[];
       };
     };
 
@@ -169,6 +229,11 @@ export async function evaluateOrderWithAI(
       };
     }
 
+    const aiWeightNotes =
+      Array.isArray(payload.result.weightageNotes) && payload.result.weightageNotes.length > 0
+        ? payload.result.weightageNotes
+        : caseWeightResult.notes;
+
     return {
       ok: true,
       model: payload.model || "gemini-helium",
@@ -184,6 +249,8 @@ export async function evaluateOrderWithAI(
         ? payload.result.riskTradeOffs
         : [],
       whyNotAutoRejected: payload.result.whyNotAutoRejected,
+      effectiveWeights: caseWeightResult.effectiveWeights,
+      weightageNotes: aiWeightNotes,
     };
   } catch (err: unknown) {
     clearTimeout(clientTimeout);
@@ -226,6 +293,11 @@ export function createUnscoredOrder(
     addressCompleteness: template.addressCompleteness,
     deviceMismatch: template.deviceMismatch,
     checkoutHourIst: template.checkoutHourIst,
+    daysSinceLastOrder: template.daysSinceLastOrder,
+    recentOrderVelocity24h: template.recentOrderVelocity24h ?? 1,
+    miscSignalsNote:
+      template.miscSignalsNote ||
+      (template.deviceMismatch ? "IP mismatch · Session anomaly" : "Matched IP · Verified phone"),
     estimatedRtoFreightInr: template.estimatedRtoFreightInr,
     baselineRtoPct: template.pincodeRtoBenchmarkPct,
     projectedRtoPct: template.pincodeRtoBenchmarkPct,
@@ -314,6 +386,8 @@ export function applyAiResultToOrder(
       : result.rationale,
     riskTradeOffs: result.riskTradeOffs,
     whyNotAutoRejected: result.whyNotAutoRejected,
+    effectiveWeights: result.effectiveWeights,
+    weightageNotes: result.weightageNotes,
     updatedAt: nowIso,
   };
 }
